@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Связанные сделки</title>
+<!-- BX24 JS SDK (грузится с api.bitrix24.com; работает только внутри iframe портала) -->
+<script src="//api.bitrix24.com/api/v1/"></script>
+<style>
+  /* ─── Темы ─────────────────────────────────────────────────────────────
+     Страница может открываться вне портала, поэтому обе темы задаём вручную.
+     По умолчанию светлая; тёмная — по prefers-color-scheme или классу .theme-dark
+     на <html> (если портал сообщит тему — можно проставить из JS).            */
+  :root{
+    --bg:        #ffffff;
+    --card-bg:   #ffffff;
+    --card-br:   #e6e7e9;
+    --text:      #1a1a1a;
+    --muted:     #82868c;
+    --link:      #2067b0;
+    --shadow:    0 1px 2px rgba(0,0,0,.06), 0 2px 8px rgba(0,0,0,.04);
+    /* семантика стадий */
+    --st-passed: #1D9E75;
+    --st-current:#378ADD;
+    --st-won:    #3B6D11;
+    --st-lost:   #A32D2D;
+    --st-ahead:  #D3D1C7;
+    --on-stage:  #ffffff;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#17191c; --card-bg:#202327; --card-br:#2d3137; --text:#e7e9ec;
+      --muted:#9aa0a8; --link:#5aa9f0; --shadow:0 1px 2px rgba(0,0,0,.4);
+      --st-ahead:#3a3f46;
+    }
+  }
+  html.theme-dark{
+    --bg:#17191c; --card-bg:#202327; --card-br:#2d3137; --text:#e7e9ec;
+    --muted:#9aa0a8; --link:#5aa9f0; --shadow:0 1px 2px rgba(0,0,0,.4);
+    --st-ahead:#3a3f46;
+  }
+  html.theme-light{
+    --bg:#ffffff; --card-bg:#ffffff; --card-br:#e6e7e9; --text:#1a1a1a;
+    --muted:#82868c; --link:#2067b0; --st-ahead:#D3D1C7;
+  }
+
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font:14px/1.45 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:12px;
+  }
+  .wrap{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+
+  .state{color:var(--muted);padding:24px 8px;text-align:center}
+  .state.err{color:var(--st-lost)}
+
+  /* ─── Мини-карточка ─── */
+  .card{
+    background:var(--card-bg);
+    border:1px solid var(--card-br);
+    border-radius:10px;
+    box-shadow:var(--shadow);
+    padding:12px 14px;
+  }
+  .card__head{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
+  .card__title{
+    font-weight:600;font-size:15px;color:var(--link);
+    text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .card__title:hover{text-decoration:underline}
+  .card__id{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+
+  /* ─── Сегментная полоса стадий (шевроны) ─── */
+  .funnel{display:flex;gap:3px;margin:4px 0 8px}
+  .seg{
+    position:relative;flex:1 1 0;min-width:14px;height:24px;
+    display:flex;align-items:center;justify-content:center;
+    background:var(--st-ahead);
+    /* форма-шеврон (стрелка вправо) */
+    clip-path:polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%, 9px 50%);
+  }
+  .seg:first-child{clip-path:polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%)}
+  .seg.passed {background:var(--st-passed)}
+  .seg.current{background:var(--st-current)}
+  .seg.won    {background:var(--st-won)}
+  .seg.lost   {background:var(--st-lost)}
+  .seg.ahead  {background:var(--st-ahead)}
+  .seg__ico{color:var(--on-stage);font-size:13px;font-weight:700;line-height:1}
+
+  .card__current{font-size:12.5px;color:var(--st-current);font-weight:600;margin:2px 0 6px}
+  .card__current.won{color:var(--st-won)}
+  .card__current.lost{color:var(--st-lost)}
+
+  .card__foot{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--muted)}
+  .card__sum{margin-left:auto;font-weight:600;color:var(--text);white-space:nowrap}
+</style>
+</head>
+<body>
+  <div class="wrap" id="root">
+    <div class="state" id="state">Загрузка…</div>
+  </div>
+
+<script>
+"use strict";
+
+/* ════════════════════════════════════════════════════════════════════════
+   КОНФИГ
+   ════════════════════════════════════════════════════════════════════════ */
+// true  — рисуем по моковым данным (этап 1, работает без портала);
+// false — реальные вызовы REST через BX24 (этап 2, только внутри iframe).
+const USE_MOCK = true;
+
+// Код UF-поля «Привязка к элементам CRM». null → автоопределение через
+// crm.deal.userfield.list (берём первое поле USER_TYPE_ID='crm' и MULTIPLE='Y').
+const LINK_FIELD = null;
+
+const entityTypeId_DEAL = 2;
+
+/* ════════════════════════════════════════════════════════════════════════
+   УТИЛИТЫ
+   ════════════════════════════════════════════════════════════════════════ */
+const $state = () => document.getElementById('state');
+const $root  = () => document.getElementById('root');
+
+function showState(text, isErr){
+  const el = $state();
+  if(!el){ // карточки уже отрисованы — добавим строку состояния заново
+    const d = document.createElement('div');
+    d.className = 'state' + (isErr ? ' err':''); d.id='state'; d.textContent=text;
+    $root().appendChild(d); return;
+  }
+  el.className = 'state' + (isErr ? ' err':'');
+  el.textContent = text;
+}
+function clearState(){ const el=$state(); if(el) el.remove(); }
+
+function money(sum, cur){
+  const n = Number(sum)||0;
+  let s;
+  try{
+    s = n.toLocaleString('ru-RU', {minimumFractionDigits:0, maximumFractionDigits:2});
+  }catch(_){ s = String(n); }
+  return s + (cur ? ' ' + currencySign(cur) : '');
+}
+function currencySign(code){
+  const m = {RUB:'₽', USD:'$', EUR:'€', UAH:'₴', BYN:'Br', KZT:'₸'};
+  return m[code] || code;
+}
+function esc(s){
+  return String(s==null?'':s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;');
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   ЛОГИКА СТАДИЙ
+   Превращаем список стадий воронки + текущую стадию сделки в модель сегментов.
+   ════════════════════════════════════════════════════════════════════════ */
+function buildFunnelModel(stages, currentStatusId){
+  // stages: [{STATUS_ID,NAME,SORT,SEMANTICS}] — все стадии воронки
+  const sorted = stages.slice().sort((a,b)=>Number(a.SORT)-Number(b.SORT));
+  const process = sorted.filter(s => s.SEMANTICS!=='S' && s.SEMANTICS!=='F');
+  const wonStage  = sorted.find(s => s.SEMANTICS==='S');
+  const lostStage = sorted.find(s => s.SEMANTICS==='F');
+
+  const cur = sorted.find(s => s.STATUS_ID === currentStatusId);
+  const isWon  = cur && cur.SEMANTICS==='S';
+  const isLost = cur && cur.SEMANTICS==='F';
+
+  // позиция текущей стадии среди процессных
+  let curIdx = process.findIndex(s => s.STATUS_ID === currentStatusId);
+
+  const segs = [];
+  process.forEach((s, i) => {
+    let cls;
+    if(isWon)       cls = 'passed';            // выиграно — весь процесс пройден
+    else if(isLost) cls = 'ahead';             // проиграно — прогресс неизвестен
+    else if(curIdx<0) cls = 'ahead';           // текущей нет среди процессных
+    else if(i <  curIdx) cls = 'passed';
+    else if(i === curIdx) cls = 'current';
+    else cls = 'ahead';
+    segs.push({cls, name:s.NAME, ico:''});
+  });
+
+  // финальный сегмент-итог (цель воронки)
+  const goalName = isLost ? (cur ? cur.NAME : (lostStage?lostStage.NAME:'Проигрыш'))
+                          : (wonStage ? wonStage.NAME : 'Успех');
+  if(isWon)       segs.push({cls:'won',  name:(cur?cur.NAME:goalName), ico:'✓'});
+  else if(isLost) segs.push({cls:'lost', name:goalName, ico:'✕'});
+  else            segs.push({cls:'ahead',name:(wonStage?wonStage.NAME:'Успех'), ico:''});
+
+  const total   = process.length + 1;
+  const current = (isWon || isLost) ? total : (curIdx>=0 ? curIdx+1 : 1);
+  const curName = cur ? cur.NAME : '—';
+
+  return {segs, total, current, isWon, isLost, curName};
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   РЕНДЕР
+   ════════════════════════════════════════════════════════════════════════ */
+function renderCards(deals){
+  clearState();
+  const root = $root();
+  // убираем старые карточки
+  root.querySelectorAll('.card').forEach(n=>n.remove());
+
+  if(!deals || !deals.length){
+    showState('Связанных сделок нет.');
+    fit(); return;
+  }
+
+  deals.forEach(d => root.appendChild(renderCard(d)));
+  fit();
+}
+
+function renderCard(d){
+  // d: {id,title,opportunity,currency,funnelName,stages,stageId}
+  const m = buildFunnelModel(d.stages || [], d.stageId);
+
+  const card = document.createElement('div');
+  card.className = 'card';
+
+  const url = '/crm/deal/details/' + encodeURIComponent(d.id) + '/';
+
+  const segHtml = m.segs.map(s =>
+    `<div class="seg ${s.cls}" title="${esc(s.name)}">` +
+      (s.ico ? `<span class="seg__ico">${s.ico}</span>` : '') +
+    `</div>`
+  ).join('');
+
+  const curClass = m.isWon ? 'won' : (m.isLost ? 'lost' : '');
+  const curLabel = m.isWon ? ('✓ ' + m.curName)
+                 : m.isLost ? ('✕ ' + m.curName)
+                 : m.curName;
+
+  card.innerHTML =
+    `<div class="card__head">
+       <a class="card__title" href="${url}" title="${esc(d.title)}">${esc(d.title)}</a>
+       <span class="card__id">#${esc(d.id)}</span>
+     </div>
+     <div class="funnel">${segHtml}</div>
+     <div class="card__current ${curClass}">${esc(curLabel)}</div>
+     <div class="card__foot">
+       <span>Воронка «${esc(d.funnelName||'—')}» · стадия ${m.current} из ${m.total}</span>
+       <span class="card__sum">${money(d.opportunity, d.currency)}</span>
+     </div>`;
+
+  // ссылка внутри iframe должна открывать карточку в портале
+  const a = card.querySelector('.card__title');
+  a.addEventListener('click', (e)=>{
+    if(window.BX24 && BX24.openPath){
+      e.preventDefault();
+      BX24.openPath(url, ()=>{});
+    }
+  });
+
+  return card;
+}
+
+function fit(){
+  if(window.BX24 && BX24.fitWindow){ try{ BX24.fitWindow(); }catch(_){} }
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   МОКОВЫЕ ДАННЫЕ (этап 1)
+   ════════════════════════════════════════════════════════════════════════ */
+const MOCK_STAGES_DEFAULT = [
+  {STATUS_ID:'NEW',                 NAME:'Не обработано',    SORT:10, SEMANTICS:''},
+  {STATUS_ID:'PREPARATION',        NAME:'Переговоры',       SORT:20, SEMANTICS:''},
+  {STATUS_ID:'PREPAYMENT_INVOICE', NAME:'Счёт на предоплату',SORT:30,SEMANTICS:''},
+  {STATUS_ID:'EXECUTING',          NAME:'В работе',         SORT:40, SEMANTICS:''},
+  {STATUS_ID:'FINAL_INVOICE',      NAME:'Финальный счёт',   SORT:50, SEMANTICS:''},
+  {STATUS_ID:'WON',                NAME:'Сделка успешна',   SORT:60, SEMANTICS:'S'},
+  {STATUS_ID:'LOSE',               NAME:'Сделка провалена', SORT:70, SEMANTICS:'F'},
+];
+const MOCK_STAGES_VIP = [
+  {STATUS_ID:'C3:NEW',        NAME:'Заявка',        SORT:10, SEMANTICS:''},
+  {STATUS_ID:'C3:PREPARATION',NAME:'Квалификация',  SORT:20, SEMANTICS:''},
+  {STATUS_ID:'C3:EXECUTING',  NAME:'Внедрение',     SORT:30, SEMANTICS:''},
+  {STATUS_ID:'C3:WON',        NAME:'Закрыта (успех)',SORT:40,SEMANTICS:'S'},
+  {STATUS_ID:'C3:LOSE',       NAME:'Закрыта (отказ)',SORT:50,SEMANTICS:'F'},
+];
+
+function mockDeals(){
+  return [
+    {id:1024, title:'Поставка оборудования — ООО «Ромашка»', opportunity:450000, currency:'RUB',
+     funnelName:'Продажи', stages:MOCK_STAGES_DEFAULT, stageId:'EXECUTING'},
+    {id:1025, title:'Годовое обслуживание', opportunity:1280000, currency:'RUB',
+     funnelName:'VIP-проекты', stages:MOCK_STAGES_VIP, stageId:'C3:WON'},
+    {id:1026, title:'Пилотный проект (не взлетел)', opportunity:90000, currency:'RUB',
+     funnelName:'Продажи', stages:MOCK_STAGES_DEFAULT, stageId:'LOSE'},
+    {id:1027, title:'Новый запрос с сайта', opportunity:0, currency:'RUB',
+     funnelName:'Продажи', stages:MOCK_STAGES_DEFAULT, stageId:'NEW'},
+  ];
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   РЕАЛЬНЫЙ ПУТЬ REST (этап 2)
+   ════════════════════════════════════════════════════════════════════════ */
+function call(method, params){
+  return new Promise((resolve, reject)=>{
+    BX24.callMethod(method, params||{}, (res)=>{
+      if(res.error()) reject(new Error(method + ': ' + res.error()));
+      else resolve(res.data());
+    });
+  });
+}
+// batch: queries = {key: {method, params}}  →  {key: data|error}
+function batch(queries){
+  return new Promise((resolve)=>{
+    const map = {};
+    Object.keys(queries).forEach(k => { map[k] = [queries[k].method, queries[k].params||{}]; });
+    BX24.callBatch(map, (res)=>{
+      const out = {};
+      Object.keys(queries).forEach(k=>{
+        try{ out[k] = res[k].error() ? null : res[k].data(); }
+        catch(_){ out[k] = null; }
+      });
+      resolve(out);
+    }, false);
+  });
+}
+
+// ENTITY_ID стадий по категории: 0 → DEAL_STAGE, иначе DEAL_STAGE_<catId>
+function stageEntityId(categoryId){
+  return (Number(categoryId)>0) ? ('DEAL_STAGE_'+categoryId) : 'DEAL_STAGE';
+}
+
+// Код UF-поля привязки: из конфига или автоопределение
+async function resolveLinkField(){
+  if(LINK_FIELD) return LINK_FIELD;
+  const list = await call('crm.deal.userfield.list', {
+    filter:{ USER_TYPE_ID:'crm', MULTIPLE:'Y' }, order:{ SORT:'ASC' }
+  });
+  if(!list || !list.length) throw new Error('Не найдено UF-поле типа «Привязка к CRM» (множественное).');
+  return list[0].FIELD_NAME; // UF_CRM_...
+}
+
+// Значения crm-поля приходят с префиксами: D_<id> = сделка. Берём только сделки.
+function extractDealIds(rawValue){
+  let arr = rawValue;
+  if(!Array.isArray(arr)) arr = (arr==null || arr==='') ? [] : [arr];
+  const ids = [];
+  arr.forEach(v=>{
+    const s = String(v);
+    const m = s.match(/^D_(\d+)$/i);        // привязка к CRM: D_123
+    if(m){ ids.push(m[1]); return; }
+    if(/^\d+$/.test(s)) ids.push(s);        // на случай чисто числовых значений
+  });
+  return ids;
+}
+
+async function loadReal(){
+  // 1) контекст: ID текущей сделки
+  const info = BX24.placement.info() || {};
+  const opts = info.options || {};
+  const currentId = opts.ID || opts.id || opts.ENTITY_VALUE_ID;
+  if(!currentId) throw new Error('Не удалось получить ID текущей сделки из placement.info().');
+
+  // 2) код поля + текущая сделка
+  const linkField = await resolveLinkField();
+  const deal = await call('crm.deal.get', {id:currentId});
+  const relIds = extractDealIds(deal[linkField]);
+  if(!relIds.length) return [];
+
+  // 3) данные связанных сделок (batch)
+  const q = {};
+  relIds.forEach(id => { q['d'+id] = {method:'crm.deal.get', params:{id:id}}; });
+  const got = await batch(q);
+
+  const deals = relIds.map(id => got['d'+id]).filter(Boolean);
+
+  // 4) стадии по уникальным воронкам (batch) + имена категорий
+  const cats = [...new Set(deals.map(d => String(d.CATEGORY_ID||0)))];
+  const sq = {};
+  cats.forEach(c => {
+    sq['st'+c]  = {method:'crm.status.list', params:{ filter:{ ENTITY_ID: stageEntityId(c) }, order:{SORT:'ASC'} }};
+    sq['cat'+c] = {method:'crm.category.get', params:{ entityTypeId:entityTypeId_DEAL, id:c }};
+  });
+  const sres = await batch(sq);
+
+  const stagesByCat = {}, nameByCat = {};
+  cats.forEach(c=>{
+    stagesByCat[c] = sres['st'+c] || [];
+    const cg = sres['cat'+c];
+    nameByCat[c] = (cg && cg.category && cg.category.name) ? cg.category.name
+                 : (Number(c)>0 ? ('Воронка '+c) : 'Общая');
+  });
+
+  // 5) нормализация в модель рендера
+  return deals.map(d=>{
+    const c = String(d.CATEGORY_ID||0);
+    return {
+      id:d.ID, title:d.TITLE, opportunity:d.OPPORTUNITY, currency:d.CURRENCY_ID,
+      funnelName:nameByCat[c], stages:stagesByCat[c], stageId:d.STAGE_ID
+    };
+  });
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   СТАРТ
+   ════════════════════════════════════════════════════════════════════════ */
+function start(){
+  if(USE_MOCK){
+    showState('Загрузка (моки)…');
+    setTimeout(()=>{ try{ renderCards(mockDeals()); }catch(e){ showState('Ошибка рендера: '+e.message,true);} }, 50);
+    return;
+  }
+  showState('Загрузка данных…');
+  loadReal()
+    .then(renderCards)
+    .catch(e => { showState('Ошибка: ' + e.message, true); fit(); });
+}
+
+if(USE_MOCK || !window.BX24){
+  // вне портала BX24.init не вызовется — стартуем сразу (для моков/превью)
+  if(USE_MOCK) document.addEventListener('DOMContentLoaded', start);
+  else document.addEventListener('DOMContentLoaded', ()=>showState('BX24 недоступен: страница открыта вне портала.', true));
+}else{
+  BX24.init(start);
+}
+</script>
+</body>
+</html>
