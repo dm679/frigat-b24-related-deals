@@ -105,6 +105,13 @@
   .btn:hover{border-color:var(--link)}
   .btn--primary{background:var(--st-current);border-color:var(--st-current);color:#fff}
   .btn--primary:hover{filter:brightness(.95)}
+
+  /* ─── Инлайн-режим поля: компактнее, без внешних отступов ─── */
+  body.mode-field{padding:2px}
+  body.mode-field .wrap{gap:6px}
+  body.mode-field .card{box-shadow:none;border-radius:8px;padding:8px 10px}
+  .fieldnote{color:var(--muted);font-size:13px;padding:4px 2px}
+  .fieldnote.err{color:var(--st-lost)}
 </style>
 </head>
 <body>
@@ -380,7 +387,12 @@ async function loadReal(){
   const opts = info.options || {};
   const currentId = opts.ID || opts.id || opts.ENTITY_VALUE_ID;
   if(!currentId) throw new Error('Не удалось получить ID текущей сделки из placement.info().');
+  return loadRelatedForDeal(currentId);
+}
 
+// Загрузка и нормализация связанных сделок для конкретной сделки.
+// Используется и вкладкой (CRM_DEAL_DETAIL_TAB), и инлайн-полем (USERFIELD_TYPE).
+async function loadRelatedForDeal(currentId){
   // 2) коды полей + текущая сделка; собираем ID из всех полей с дедупом,
   //    исключая саму текущую сделку
   const linkFields = await resolveLinkFields();
@@ -434,24 +446,76 @@ async function loadReal(){
 const PLACEMENT_CODE = 'CRM_DEAL_DETAIL_TAB';
 const PLACEMENT_TITLE = 'Связанные сделки';
 
+// Кастомный тип поля для инлайн-рендера прямо в форме карточки
+const FIELD_TYPE_ID    = 'reldeals';                 // короткий код (войдёт в rest_<APP_ID>_reldeals)
+const FIELD_TYPE_TITLE = 'Связанные сделки (визуал)';
+const TEST_FIELD_NAME  = 'UF_CRM_RELDEALS_VIZ';      // имя тестового поля-двойника
+
 function start(){
   if(USE_MOCK){
     showState('Загрузка (моки)…');
     setTimeout(()=>{ try{ renderCards(mockDeals()); }catch(e){ showState('Ошибка рендера: '+e.message,true);} }, 50);
     return;
   }
-  // Определяем режим: виджет в карточке сделки или страница приложения (установка)
-  let pl = 'DEFAULT';
-  try{ pl = (BX24.placement.info()||{}).placement || 'DEFAULT'; }catch(_){}
+  // Определяем режим по placement-коду
+  let info = {}; try{ info = BX24.placement.info()||{}; }catch(_){}
+  const pl = info.placement || 'DEFAULT';
+  const opts = info.options || {};
 
-  if(pl === PLACEMENT_CODE){
+  if(pl === 'USERFIELD_TYPE'){
+    renderField(opts);                 // инлайн внутри поля формы
+  }else if(pl === PLACEMENT_CODE){
+    document.body.classList.add('mode-tab');
     showState('Загрузка данных…');
     loadReal()
       .then(renderCards)
       .catch(e => { showState('Ошибка: ' + e.message, true); fit(); });
   }else{
-    renderInstall();
+    renderInstall();                   // страница приложения / панель
   }
+}
+
+// ─── Инлайн-рендер кастомного поля (placement USERFIELD_TYPE) ───
+function renderField(opts){
+  document.body.classList.add('mode-field');
+  const mode = (opts && opts.MODE) || 'view';
+  const root = $root();
+
+  if(mode === 'edit'){
+    // Данные живут в исходных crm-полях; это поле — только визуализатор.
+    clearState();
+    root.innerHTML = '<div class="fieldnote">Визуальное поле: данные берутся из связанных полей сделки. Здесь редактировать нечего.</div>';
+    // вернём пустое значение, чтобы форма корректно сохранилась
+    try{ BX24.placement.call('setValue', ''); }catch(_){}
+    resize();
+    return;
+  }
+
+  // view: ENTITY_VALUE_ID — id текущей сделки
+  const dealId = opts && opts.ENTITY_VALUE_ID;
+  if(!dealId){ root.innerHTML = '<div class="fieldnote">—</div>'; resize(); return; }
+
+  root.innerHTML = '<div class="fieldnote">Загрузка…</div>';
+  loadRelatedForDeal(dealId)
+    .then(deals=>{
+      root.innerHTML = '';
+      if(!deals.length){ root.innerHTML = '<div class="fieldnote">Связанных сделок нет</div>'; resize(); return; }
+      deals.forEach(d => root.appendChild(renderCard(d)));
+      resize();
+    })
+    .catch(e=>{ root.innerHTML = '<div class="fieldnote err">Ошибка: ' + esc(e.message) + '</div>'; resize(); });
+}
+
+// Подгонка высоты iframe поля
+function resize(){
+  if(!window.BX24) return;
+  try{ if(BX24.fitWindow) BX24.fitWindow(); }catch(_){}
+  try{
+    if(BX24.resizeWindow){
+      const h = Math.max(40, document.documentElement.scrollHeight || document.body.scrollHeight);
+      BX24.resizeWindow(document.body.scrollWidth || 600, h);
+    }
+  }catch(_){}
 }
 
 // Канонический URL обработчика (без query/hash)
@@ -478,7 +542,18 @@ function renderInstall(){
        <button id="btn-refresh" class="btn">Показать привязки</button>
      </div>
      <div id="install-msg" style="margin-top:10px;color:var(--muted)"></div>
-     <div id="bind-list" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>`;
+     <div id="bind-list" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>
+     <hr style="border:none;border-top:1px solid var(--card-br);margin:14px 0">
+     <div class="card__head"><span class="card__title" style="color:var(--text)">Инлайн в форме (тест)</span></div>
+     <div style="color:var(--muted);margin-bottom:10px">
+       Кастомный тип поля «${FIELD_TYPE_TITLE}». Шаг 1 — зарегистрировать тип, шаг 2 — создать тестовое поле в сделках. Потом добавь его в форму карточки.
+     </div>
+     <div style="display:flex;gap:8px;flex-wrap:wrap">
+       <button id="btn-uftype" class="btn btn--primary">1. Зарегистрировать тип поля</button>
+       <button id="btn-uffield" class="btn">2. Создать тестовое поле</button>
+       <button id="btn-ufstatus" class="btn">Проверить</button>
+     </div>
+     <div id="uf-msg" style="margin-top:10px;font-size:13px;color:var(--muted);word-break:break-all"></div>`;
   root.appendChild(box);
 
   const hint = document.createElement('div');
@@ -524,6 +599,66 @@ function renderInstall(){
       .catch(e=> msg('Ошибка: ' + e.message, true));
   });
   document.getElementById('btn-refresh').addEventListener('click', refresh);
+
+  // ─── Инлайн-поле: регистрация типа / создание тестового поля ───
+  const ufmsg = (t,err)=>{ const m=document.getElementById('uf-msg'); m.innerHTML=t; m.style.color = err?'var(--st-lost)':'var(--st-passed)'; fit(); };
+
+  // найти полный код нашего типа (rest_<APP_ID>_reldeals) среди зарегистрированных
+  function findType(){
+    return call('userfieldtype.list').then(list=>
+      (list||[]).find(t => String(t.USER_TYPE_ID||'').indexOf(FIELD_TYPE_ID) >= 0) || null
+    );
+  }
+
+  document.getElementById('btn-uftype').addEventListener('click', ()=>{
+    ufmsg('Регистрирую тип поля…');
+    call('userfieldtype.add', {
+      USER_TYPE_ID: FIELD_TYPE_ID,
+      HANDLER: handlerUrl(),
+      TITLE: FIELD_TYPE_TITLE,
+      DESCRIPTION: 'Инлайн-визуал связанных сделок',
+      OPTIONS: { height: 200 }
+    })
+    .then(()=> findType())
+    .then(t=> ufmsg('Тип зарегистрирован: <b>' + (t? esc(t.USER_TYPE_ID) : FIELD_TYPE_ID) + '</b>. Теперь шаг 2.'))
+    .catch(e=>{
+      // если тип уже есть — это нормально, покажем его код
+      findType().then(t=> t
+        ? ufmsg('Тип уже зарегистрирован: <b>'+esc(t.USER_TYPE_ID)+'</b>. Можно шаг 2.')
+        : ufmsg('Ошибка регистрации: ' + e.message, true));
+    });
+  });
+
+  document.getElementById('btn-uffield').addEventListener('click', ()=>{
+    ufmsg('Создаю тестовое поле…');
+    findType().then(t=>{
+      if(!t) throw new Error('Сначала шаг 1 (тип не найден).');
+      return call('crm.deal.userfield.add', { fields: {
+        FIELD_NAME: TEST_FIELD_NAME,
+        USER_TYPE_ID: t.USER_TYPE_ID,
+        EDIT_FORM_LABEL: FIELD_TYPE_TITLE,
+        LIST_COLUMN_LABEL: FIELD_TYPE_TITLE,
+        SHOW_IN_LIST: 'Y', EDIT_IN_LIST: 'Y', SHOW_FILTER: 'N'
+      }});
+    })
+    .then(id=> ufmsg('Поле создано (ID ' + esc(id) + ', код <b>'+TEST_FIELD_NAME+'</b>). Добавь его в форму карточки сделки и спрячь старое поле-ссылку.'))
+    .catch(e=>{
+      if(/(exists|существ|занят|duplicate)/i.test(e.message))
+        ufmsg('Поле <b>'+TEST_FIELD_NAME+'</b> уже создано. Добавь его в форму карточки.');
+      else ufmsg('Ошибка создания поля: ' + e.message, true);
+    });
+  });
+
+  document.getElementById('btn-ufstatus').addEventListener('click', ()=>{
+    ufmsg('Проверяю…');
+    findType().then(t=>{
+      const typeStr = t ? ('тип: <b>'+esc(t.USER_TYPE_ID)+'</b> → '+esc(t.HANDLER||'')) : 'тип НЕ зарегистрирован';
+      return call('crm.deal.userfield.list', { filter:{ FIELD_NAME: TEST_FIELD_NAME } }).then(fl=>{
+        const fStr = (fl && fl.length) ? ('поле <b>'+TEST_FIELD_NAME+'</b> есть (ID '+fl[0].ID+')') : ('поле '+TEST_FIELD_NAME+' НЕ создано');
+        ufmsg(typeStr + '<br>' + fStr);
+      });
+    }).catch(e=> ufmsg('Ошибка проверки: ' + e.message, true));
+  });
 
   refresh();   // показать список сразу при открытии
   fit();
