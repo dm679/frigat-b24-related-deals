@@ -457,7 +457,9 @@ function start(){
 // Канонический URL обработчика (без query/hash)
 function handlerUrl(){ return location.origin + location.pathname; }
 
-// Режим установки: кнопки привязать/снять вкладку (контекст приложения)
+// Режим установки / панель управления привязками (контекст приложения).
+// placement.get отдаёт ВСЕ привязки приложения с их handler — снимаем битую
+// по её точному адресу (unbind по одному PLACEMENT её не цеплял).
 function renderInstall(){
   clearState();
   const root = $root();
@@ -466,45 +468,64 @@ function renderInstall(){
   const box = document.createElement('div');
   box.className = 'card installbox';
   box.innerHTML =
-    `<div class="card__head"><span class="card__title" style="color:var(--text)">Встройка «Связанные сделки»</span></div>
+    `<div class="card__head"><span class="card__title" style="color:var(--text)">Встройка «Связанные сделки» — управление</span></div>
      <div style="color:var(--muted);margin-bottom:12px">
-       Добавляет в карточку сделки вкладку с мини-карточками связанных сделок.
+       Вкладка в карточке сделки с мини-карточками связанных сделок.
      </div>
      <div style="display:flex;gap:8px;flex-wrap:wrap">
-       <button id="btn-bind"   class="btn btn--primary">Добавить вкладку в карточку сделки</button>
-       <button id="btn-unbind" class="btn">Удалить вкладку</button>
+       <button id="btn-bind"    class="btn btn--primary">Привязать / обновить вкладку</button>
+       <button id="btn-clean"   class="btn">Удалить ВСЕ вкладки</button>
+       <button id="btn-refresh" class="btn">Показать привязки</button>
      </div>
-     <div id="install-msg" style="margin-top:10px;color:var(--muted)"></div>`;
+     <div id="install-msg" style="margin-top:10px;color:var(--muted)"></div>
+     <div id="bind-list" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>`;
   root.appendChild(box);
 
-  // Показываем, на какой URL будет привязка — для диагностики
   const hint = document.createElement('div');
   hint.style.cssText = 'margin-top:8px;font-size:12px;color:var(--muted);word-break:break-all';
-  hint.textContent = 'Адрес обработчика: ' + handlerUrl();
+  hint.textContent = 'Текущий адрес обработчика: ' + handlerUrl();
   box.appendChild(hint);
 
   const msg = (t,err)=>{ const m=document.getElementById('install-msg'); m.textContent=t; m.style.color = err?'var(--st-lost)':'var(--st-passed)'; };
 
-  // Привязка: сначала снимаем ВСЕ старые привязки этого места (на случай
-  // устаревшего/чужого URL), затем ставим текущий адрес. Идемпотентно.
+  // Показать все привязки приложения
+  function refresh(){
+    return call('placement.get').then(list=>{
+      list = list || [];
+      const el = document.getElementById('bind-list');
+      if(!list.length){ el.innerHTML = '<i>Привязок нет.</i>'; fit(); return list; }
+      el.innerHTML = '<b>Текущие привязки (' + list.length + '):</b><br>' +
+        list.map(b => '• ' + esc(b.placement) + ' → ' + esc(b.handler) + (b.title? ' («'+esc(b.title)+'»)':'')).join('<br>');
+      fit();
+      return list;
+    }).catch(e=>{ document.getElementById('bind-list').textContent = 'Не удалось получить список: ' + e.message; return []; });
+  }
+
+  // Снять ВСЕ привязки нашего места — по каждому точному handler
+  function cleanTab(){
+    return call('placement.get').then(list=>{
+      const targets = (list||[]).filter(b => b.placement === PLACEMENT_CODE);
+      return targets.reduce((p,b)=> p.then(()=>
+        call('placement.unbind', { PLACEMENT: PLACEMENT_CODE, HANDLER: b.handler }).catch(()=>{})
+      ), Promise.resolve()).then(()=> targets.length);
+    });
+  }
+
   document.getElementById('btn-bind').addEventListener('click', ()=>{
-    msg('Переустанавливаю привязку…');
-    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE }, ()=>{
-      BX24.callMethod('placement.bind', {
-        PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl(), TITLE: PLACEMENT_TITLE
-      }, (res)=>{
-        if(res.error()) msg('Ошибка: ' + res.error(), true);
-        else { msg('Готово! Привязка обновлена на ' + handlerUrl() + '. Откройте сделку и нажмите F5.'); try{BX24.installFinish&&BX24.installFinish();}catch(_){} }
-      });
-    });
+    msg('Чищу старые привязки и ставлю текущую…');
+    cleanTab()
+      .then(()=> call('placement.bind', { PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl(), TITLE: PLACEMENT_TITLE }))
+      .then(()=>{ msg('Готово! Привязано на ' + handlerUrl() + '. В сделке нажмите F5.'); try{BX24.installFinish&&BX24.installFinish();}catch(_){} return refresh(); })
+      .catch(e=> msg('Ошибка: ' + e.message, true));
   });
-  document.getElementById('btn-unbind').addEventListener('click', ()=>{
-    msg('Удаляю все привязки вкладки…');
-    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE }, (res)=>{
-      if(res.error()) msg('Ошибка: ' + res.error(), true);
-      else msg('Все привязки вкладки удалены.');
-    });
+  document.getElementById('btn-clean').addEventListener('click', ()=>{
+    msg('Удаляю все вкладки…');
+    cleanTab().then(n=>{ msg('Удалено привязок: ' + n + '. В сделке нажмите F5.'); return refresh(); })
+      .catch(e=> msg('Ошибка: ' + e.message, true));
   });
+  document.getElementById('btn-refresh').addEventListener('click', refresh);
+
+  refresh();   // показать список сразу при открытии
   fit();
 }
 
