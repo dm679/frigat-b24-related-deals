@@ -101,6 +101,8 @@
   .btn:hover{border-color:var(--link)}
   .btn--primary{background:var(--st-current);border-color:var(--st-current);color:#fff}
   .btn--primary:hover{filter:brightness(.95)}
+  .btn--danger{color:var(--st-lost);border-color:var(--st-lost)}
+  .btn--danger:hover{background:var(--st-lost);color:#fff}
 
   /* ─── Инлайн-режим поля: компактнее, без внешних отступов ─── */
   body.mode-field{padding:2px}
@@ -548,6 +550,8 @@ function renderInstall(){
        <button id="btn-uftype" class="btn btn--primary">1. Зарегистрировать тип поля</button>
        <button id="btn-uffield" class="btn">2. Создать тестовое поле</button>
        <button id="btn-ufstatus" class="btn">Проверить</button>
+       <button id="btn-ufdelfield" class="btn btn--danger">Удалить тестовое поле</button>
+       <button id="btn-ufdeltype" class="btn btn--danger">Удалить тип</button>
      </div>
      <div id="uf-msg" style="margin-top:10px;font-size:13px;color:var(--muted);word-break:break-all"></div>`;
   root.appendChild(box);
@@ -654,6 +658,27 @@ function renderInstall(){
         ufmsg(typeStr + '<br>' + fStr);
       });
     }).catch(e=> ufmsg('Ошибка проверки: ' + e.message, true));
+  });
+
+  // Удаление СТРОГО нашего тестового поля (по точному имени) — с подтверждением
+  document.getElementById('btn-ufdelfield').addEventListener('click', ()=>{
+    if(!window.confirm('Удалить тестовое поле ' + TEST_FIELD_NAME + '? Чужие/боевые поля не затрагиваются.')) return;
+    ufmsg('Удаляю поле…');
+    call('crm.deal.userfield.list', { filter:{ FIELD_NAME: TEST_FIELD_NAME } }).then(fl=>{
+      if(!fl || !fl.length){ ufmsg('Поле ' + TEST_FIELD_NAME + ' не найдено — удалять нечего.'); return; }
+      if(fl[0].FIELD_NAME !== TEST_FIELD_NAME) throw new Error('защита: имя поля не совпало');  // подстраховка
+      return call('crm.deal.userfield.delete', { id: fl[0].ID }).then(()=> ufmsg('Поле ' + TEST_FIELD_NAME + ' удалено (ID ' + fl[0].ID + ').'));
+    }).catch(e=> ufmsg('Ошибка удаления поля: ' + e.message, true));
+  });
+
+  // Удаление СТРОГО нашего типа — с подтверждением (сначала удали поле этого типа)
+  document.getElementById('btn-ufdeltype').addEventListener('click', ()=>{
+    if(!window.confirm('Удалить тип ' + FIELD_TYPE_ID + '? Сначала должно быть удалено поле этого типа.')) return;
+    ufmsg('Удаляю тип…');
+    findType().then(t=>{
+      if(!t){ ufmsg('Тип не зарегистрирован — удалять нечего.'); return; }
+      return call('userfieldtype.delete', { USER_TYPE_ID: t.USER_TYPE_ID }).then(()=> ufmsg('Тип ' + esc(t.USER_TYPE_ID) + ' удалён.'));
+    }).catch(e=> ufmsg('Ошибка удаления типа (возможно, ещё есть поле этого типа — удали его сначала): ' + e.message, true));
   });
 
   refresh();   // показать список сразу при открытии
