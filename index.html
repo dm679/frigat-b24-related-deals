@@ -477,22 +477,32 @@ function renderInstall(){
      <div id="install-msg" style="margin-top:10px;color:var(--muted)"></div>`;
   root.appendChild(box);
 
+  // Показываем, на какой URL будет привязка — для диагностики
+  const hint = document.createElement('div');
+  hint.style.cssText = 'margin-top:8px;font-size:12px;color:var(--muted);word-break:break-all';
+  hint.textContent = 'Адрес обработчика: ' + handlerUrl();
+  box.appendChild(hint);
+
   const msg = (t,err)=>{ const m=document.getElementById('install-msg'); m.textContent=t; m.style.color = err?'var(--st-lost)':'var(--st-passed)'; };
 
+  // Привязка: сначала снимаем ВСЕ старые привязки этого места (на случай
+  // устаревшего/чужого URL), затем ставим текущий адрес. Идемпотентно.
   document.getElementById('btn-bind').addEventListener('click', ()=>{
-    msg('Привязываю…');
-    BX24.callMethod('placement.bind', {
-      PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl(), TITLE: PLACEMENT_TITLE
-    }, (res)=>{
-      if(res.error()) msg('Ошибка: ' + res.error(), true);
-      else { msg('Готово! Откройте любую сделку — появится вкладка «'+PLACEMENT_TITLE+'».'); try{BX24.installFinish&&BX24.installFinish();}catch(_){} }
+    msg('Переустанавливаю привязку…');
+    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE }, ()=>{
+      BX24.callMethod('placement.bind', {
+        PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl(), TITLE: PLACEMENT_TITLE
+      }, (res)=>{
+        if(res.error()) msg('Ошибка: ' + res.error(), true);
+        else { msg('Готово! Привязка обновлена на ' + handlerUrl() + '. Откройте сделку и нажмите F5.'); try{BX24.installFinish&&BX24.installFinish();}catch(_){} }
+      });
     });
   });
   document.getElementById('btn-unbind').addEventListener('click', ()=>{
-    msg('Удаляю…');
-    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl() }, (res)=>{
+    msg('Удаляю все привязки вкладки…');
+    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE }, (res)=>{
       if(res.error()) msg('Ошибка: ' + res.error(), true);
-      else msg('Вкладка удалена.');
+      else msg('Все привязки вкладки удалены.');
     });
   });
   fit();
