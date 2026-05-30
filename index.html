@@ -27,13 +27,9 @@
     --st-ahead:  #D3D1C7;
     --on-stage:  #ffffff;
   }
-  @media (prefers-color-scheme: dark){
-    :root{
-      --bg:#17191c; --card-bg:#202327; --card-br:#2d3137; --text:#e7e9ec;
-      --muted:#9aa0a8; --link:#5aa9f0; --shadow:0 1px 2px rgba(0,0,0,.4);
-      --st-ahead:#3a3f46;
-    }
-  }
+  /* По умолчанию — светлая тема (портал Битрикса светлый). Тёмная — только
+     по явному классу .theme-dark (авто-затемнение по системе отключено,
+     чтобы фон не уходил в чёрный внутри светлого портала). */
   html.theme-dark{
     --bg:#17191c; --card-bg:#202327; --card-br:#2d3137; --text:#e7e9ec;
     --muted:#9aa0a8; --link:#5aa9f0; --shadow:0 1px 2px rgba(0,0,0,.4);
