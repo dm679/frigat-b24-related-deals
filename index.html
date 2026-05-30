@@ -95,6 +95,16 @@
 
   .card__foot{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--muted)}
   .card__sum{margin-left:auto;font-weight:600;color:var(--text);white-space:nowrap}
+
+  /* ─── Кнопки (режим установки) ─── */
+  .btn{
+    font:inherit;cursor:pointer;border:1px solid var(--card-br);
+    background:var(--card-bg);color:var(--text);
+    padding:8px 14px;border-radius:7px;
+  }
+  .btn:hover{border-color:var(--link)}
+  .btn--primary{background:var(--st-current);border-color:var(--st-current);color:#fff}
+  .btn--primary:hover{filter:brightness(.95)}
 </style>
 </head>
 <body>
@@ -421,16 +431,71 @@ async function loadReal(){
 /* ════════════════════════════════════════════════════════════════════════
    СТАРТ
    ════════════════════════════════════════════════════════════════════════ */
+const PLACEMENT_CODE = 'CRM_DEAL_DETAIL_TAB';
+const PLACEMENT_TITLE = 'Связанные сделки';
+
 function start(){
   if(USE_MOCK){
     showState('Загрузка (моки)…');
     setTimeout(()=>{ try{ renderCards(mockDeals()); }catch(e){ showState('Ошибка рендера: '+e.message,true);} }, 50);
     return;
   }
-  showState('Загрузка данных…');
-  loadReal()
-    .then(renderCards)
-    .catch(e => { showState('Ошибка: ' + e.message, true); fit(); });
+  // Определяем режим: виджет в карточке сделки или страница приложения (установка)
+  let pl = 'DEFAULT';
+  try{ pl = (BX24.placement.info()||{}).placement || 'DEFAULT'; }catch(_){}
+
+  if(pl === PLACEMENT_CODE){
+    showState('Загрузка данных…');
+    loadReal()
+      .then(renderCards)
+      .catch(e => { showState('Ошибка: ' + e.message, true); fit(); });
+  }else{
+    renderInstall();
+  }
+}
+
+// Канонический URL обработчика (без query/hash)
+function handlerUrl(){ return location.origin + location.pathname; }
+
+// Режим установки: кнопки привязать/снять вкладку (контекст приложения)
+function renderInstall(){
+  clearState();
+  const root = $root();
+  root.querySelectorAll('.card,.installbox').forEach(n=>n.remove());
+
+  const box = document.createElement('div');
+  box.className = 'card installbox';
+  box.innerHTML =
+    `<div class="card__head"><span class="card__title" style="color:var(--text)">Встройка «Связанные сделки»</span></div>
+     <div style="color:var(--muted);margin-bottom:12px">
+       Добавляет в карточку сделки вкладку с мини-карточками связанных сделок.
+     </div>
+     <div style="display:flex;gap:8px;flex-wrap:wrap">
+       <button id="btn-bind"   class="btn btn--primary">Добавить вкладку в карточку сделки</button>
+       <button id="btn-unbind" class="btn">Удалить вкладку</button>
+     </div>
+     <div id="install-msg" style="margin-top:10px;color:var(--muted)"></div>`;
+  root.appendChild(box);
+
+  const msg = (t,err)=>{ const m=document.getElementById('install-msg'); m.textContent=t; m.style.color = err?'var(--st-lost)':'var(--st-passed)'; };
+
+  document.getElementById('btn-bind').addEventListener('click', ()=>{
+    msg('Привязываю…');
+    BX24.callMethod('placement.bind', {
+      PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl(), TITLE: PLACEMENT_TITLE
+    }, (res)=>{
+      if(res.error()) msg('Ошибка: ' + res.error(), true);
+      else { msg('Готово! Откройте любую сделку — появится вкладка «'+PLACEMENT_TITLE+'».'); try{BX24.installFinish&&BX24.installFinish();}catch(_){} }
+    });
+  });
+  document.getElementById('btn-unbind').addEventListener('click', ()=>{
+    msg('Удаляю…');
+    BX24.callMethod('placement.unbind', { PLACEMENT: PLACEMENT_CODE, HANDLER: handlerUrl() }, (res)=>{
+      if(res.error()) msg('Ошибка: ' + res.error(), true);
+      else msg('Вкладка удалена.');
+    });
+  });
+  fit();
 }
 
 if(USE_MOCK || !window.BX24){
