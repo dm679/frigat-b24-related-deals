@@ -110,11 +110,20 @@
    ════════════════════════════════════════════════════════════════════════ */
 // true  — рисуем по моковым данным (этап 1, работает без портала);
 // false — реальные вызовы REST через BX24 (этап 2, только внутри iframe).
-const USE_MOCK = true;
+const USE_MOCK = false;
 
-// Код UF-поля «Привязка к элементам CRM». null → автоопределение через
-// crm.deal.userfield.list (берём первое поле USER_TYPE_ID='crm' и MULTIPLE='Y').
-const LINK_FIELD = null;
+// Коды UF-полей «Привязка к элементам CRM» (множественные, привязка к сделкам),
+// из которых собираем связанные сделки. Значения всех полей объединяются и
+// дедуплицируются по ID. На портале frigat.bitrix24.eu это три поля Lead.Fix4:
+//   UF_CRM_615AC42E2ACD7 — Открытые сделки
+//   UF_CRM_615AC42E5D38F — Успешные сделки
+//   UF_CRM_615AC42E9316C — Не успешные сделки
+// null → автоопределение: все поля USER_TYPE_ID='crm', MULTIPLE='Y', SETTINGS.DEAL='Y'.
+const LINK_FIELDS = [
+  'UF_CRM_615AC42E2ACD7',
+  'UF_CRM_615AC42E5D38F',
+  'UF_CRM_615AC42E9316C',
+];
 
 const entityTypeId_DEAL = 2;
 
@@ -329,14 +338,16 @@ function stageEntityId(categoryId){
   return (Number(categoryId)>0) ? ('DEAL_STAGE_'+categoryId) : 'DEAL_STAGE';
 }
 
-// Код UF-поля привязки: из конфига или автоопределение
-async function resolveLinkField(){
-  if(LINK_FIELD) return LINK_FIELD;
+// Коды UF-полей привязки: из конфига или автоопределение всех полей,
+// привязанных к сделкам (USER_TYPE_ID='crm', MULTIPLE='Y', SETTINGS.DEAL='Y').
+async function resolveLinkFields(){
+  if(Array.isArray(LINK_FIELDS) && LINK_FIELDS.length) return LINK_FIELDS;
   const list = await call('crm.deal.userfield.list', {
     filter:{ USER_TYPE_ID:'crm', MULTIPLE:'Y' }, order:{ SORT:'ASC' }
   });
-  if(!list || !list.length) throw new Error('Не найдено UF-поле типа «Привязка к CRM» (множественное).');
-  return list[0].FIELD_NAME; // UF_CRM_...
+  const dealFields = (list||[]).filter(f => f.SETTINGS && f.SETTINGS.DEAL === 'Y').map(f => f.FIELD_NAME);
+  if(!dealFields.length) throw new Error('Не найдено UF-поле «Привязка к CRM» (множественное) с привязкой к сделкам.');
+  return dealFields;
 }
 
 // Значения crm-поля приходят с префиксами: D_<id> = сделка. Берём только сделки.
@@ -360,10 +371,17 @@ async function loadReal(){
   const currentId = opts.ID || opts.id || opts.ENTITY_VALUE_ID;
   if(!currentId) throw new Error('Не удалось получить ID текущей сделки из placement.info().');
 
-  // 2) код поля + текущая сделка
-  const linkField = await resolveLinkField();
+  // 2) коды полей + текущая сделка; собираем ID из всех полей с дедупом,
+  //    исключая саму текущую сделку
+  const linkFields = await resolveLinkFields();
   const deal = await call('crm.deal.get', {id:currentId});
-  const relIds = extractDealIds(deal[linkField]);
+  const seen = new Set([String(currentId)]);
+  const relIds = [];
+  linkFields.forEach(fld => {
+    extractDealIds(deal[fld]).forEach(id => {
+      if(!seen.has(id)){ seen.add(id); relIds.push(id); }
+    });
+  });
   if(!relIds.length) return [];
 
   // 3) данные связанных сделок (batch)
